@@ -19,12 +19,11 @@ def fmt_currency(x):
 def calculate_emi_single(principal, annual_rate, tenure_months, extra_monthly=0.0):
     """
     Returns:
-      emi (float): base EMI without extra
-      schedule (pd.DataFrame): amortization schedule with columns:
-          ['Month', 'Payment', 'Principal Paid', 'Interest Paid', 'Extra Payment', 'Remaining Balance']
-      total_interest (float)
-      total_payment (float)
-      months_taken (int)
+        emi (float): base EMI without extra
+        schedule (pd.DataFrame): amortization schedule
+        total_interest (float)
+        total_payment (float)
+        months_taken (int)
     """
     if tenure_months <= 0:
         raise ValueError("Tenure must be > 0 months")
@@ -35,28 +34,23 @@ def calculate_emi_single(principal, annual_rate, tenure_months, extra_monthly=0.
     else:
         base_emi = principal * monthly_rate * ( (1 + monthly_rate) ** tenure_months ) / ( (1 + monthly_rate) ** tenure_months - 1 )
 
-    # Build amortization schedule optionally with extra payments
     balance = principal
     month = 0
     rows = []
     total_interest = 0.0
-    # Safety cap for infinite loops
     max_iter = int(tenure_months * 5) + 1000
 
     while balance > 0.001 and month < max_iter:
         month += 1
         interest = balance * monthly_rate
         principal_component = base_emi - interest
-        # If principal_component is negative (extremely high interest), handle
         if principal_component < 0:
             principal_component = 0.0
 
         extra = float(extra_monthly)
         payment = base_emi + extra
 
-        # If last payment would overpay principal, adjust
         if principal_component + extra > balance:
-            # Last payment
             principal_paid = balance
             interest_paid = interest
             payment = principal_paid + interest_paid
@@ -78,22 +72,17 @@ def calculate_emi_single(principal, annual_rate, tenure_months, extra_monthly=0.
             "Remaining Balance": round(max(balance, 0.0), 2)
         })
 
-        # Safety break if something's off
         if month > 10000:
             break
 
     df = pd.DataFrame(rows)
-    total_payment = df["Payment"].sum()
+    total_payment = df["Payment"].sum() if not df.empty else 0.0
     months_taken = int(df["Month"].max()) if not df.empty else 0
 
     return round(base_emi, 2), df, round(total_interest, 2), round(total_payment, 2), months_taken
 
 @st.cache_data
 def compare_loans_calc(principal, loanA, loanB):
-    """
-    loanA/B are dicts: {'annual_rate': float, 'tenure_years': int, 'extra_monthly': float}
-    returns results for both loans
-    """
     tenureA_months = int(loanA['tenure_years'] * 12)
     tenureB_months = int(loanB['tenure_years'] * 12)
 
@@ -107,15 +96,9 @@ def compare_loans_calc(principal, loanA, loanB):
 
 def to_excel_bytes(df: pd.DataFrame, sheet_name="Amortization"):
     output = BytesIO()
-    with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
+    # Using openpyxl as a fallback/standard engine if xlsxwriter isn't explicitly needed
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
         df.to_excel(writer, index=False, sheet_name=sheet_name)
-        workbook = writer.book
-        worksheet = writer.sheets[sheet_name]
-        # Optionally set column widths
-        for idx, col in enumerate(df.columns):
-            # simple width calc
-            max_len = max(df[col].astype(str).map(len).max(), len(col)) + 2
-            worksheet.set_column(idx, idx, max_len)
     output.seek(0)
     return output.read()
 
@@ -166,8 +149,9 @@ extra_monthly_B = st.sidebar.number_input("Extra Monthly Payment — B (₹)", m
 st.sidebar.write("---")
 st.sidebar.markdown("Tips:\n- Use **Extra Monthly Payment** to see accelerated payoff.\n- Compare different interest rates and tenures to make refinance decisions.")
 st.sidebar.write("---")
+
 if st.sidebar.button("Reset to defaults"):
-    st.experimental_rerun()
+    st.rerun()  # FIXED: Updated from st.experimental_rerun()
 
 # ---------- Main UI ----------
 st.title("💎 Advanced EMI & Loan Comparison Tool")
@@ -176,7 +160,6 @@ st.markdown(
     "visualize balances and download schedules."
 )
 
-# Validation
 if principal <= 0:
     st.error("Enter a valid loan amount (> 0).")
     st.stop()
@@ -184,7 +167,6 @@ if principal <= 0:
 loanA = {'annual_rate': float(annual_rate_A), 'tenure_years': int(tenure_years_A), 'extra_monthly': float(extra_monthly_A)}
 loanB = {'annual_rate': float(annual_rate_B), 'tenure_years': int(tenure_years_B), 'extra_monthly': float(extra_monthly_B)}
 
-# Compute comparison
 with st.spinner("Computing amortization schedules..."):
     results = compare_loans_calc(principal, loanA, loanB)
 
@@ -196,7 +178,7 @@ colA, colB, colC, colD = st.columns(4)
 colA.metric("Loan Amount", fmt_currency(principal))
 colB.metric("EMI — A", fmt_currency(resA['emi']))
 colC.metric("EMI — B", fmt_currency(resB['emi']))
-colD.metric("Faster Payoff", f"{'A' if resA['months'] < resB['months'] else ('B' if resB['months'] < resA['months'] else 'Tie')}")
+colD.metric("Faster Payoff", f"{'Loan A' if resA['months'] < resB['months'] else ('Loan B' if resB['months'] < resA['months'] else 'Tie')}")
 
 st.markdown("### Summary")
 summary_df = pd.DataFrame([
@@ -214,34 +196,28 @@ with vis_col1:
     fig1, ax1 = plt.subplots(figsize=(4,3))
     ax1.pie([principal, resA['total_interest']], labels=["Principal", "Interest"], autopct="%1.1f%%", startangle=90)
     ax1.set_title("Loan A: Principal vs Interest")
-    ax1.axis('equal')
     st.pyplot(fig1, use_container_width=True)
 
     # Pie for Loan B
-    fig1b, ax1b = plt.subplots(figsize=(4,3))
-    ax1b.pie([principal, resB['total_interest']], labels=["Principal", "Interest"], autopct="%1.1f%%", startangle=90)
-    ax1b.set_title("Loan B: Principal vs Interest")
-    ax1b.axis('equal')
-    st.pyplot(fig1b, use_container_width=True)
+    fig2, ax2 = plt.subplots(figsize=(4,3))
+    ax2.pie([principal, resB['total_interest']], labels=["Principal", "Interest"], autopct="%1.1f%%", startangle=90)
+    ax2.set_title("Loan B: Principal vs Interest")
+    st.pyplot(fig2, use_container_width=True)
 
 with vis_col2:
-    # Balance over time combined chart
-    plt.figure(figsize=(8,4))
+    # FIXED: Cleanly isolating the line chart creation to prevent overlap errors
+    fig3, ax3 = plt.subplots(figsize=(8,4))
     dfA = resA['schedule'].copy()
     dfB = resB['schedule'].copy()
 
-    # Extend shorter dataframes with final balance 0 for consistent X axis if needed
-    max_months = max(resA['months'], resB['months'])
-    # Plot Remaining Balance vs Month
-    plt.plot(dfA["Month"], dfA["Remaining Balance"], label=f"Loan A ({resA['months']} mo) -- EMI {fmt_currency(resA['emi'])}", linewidth=2)
-    plt.plot(dfB["Month"], dfB["Remaining Balance"], label=f"Loan B ({resB['months']} mo) -- EMI {fmt_currency(resB['emi'])}", linewidth=2, linestyle="--")
-    plt.title("Remaining Balance Over Time")
-    plt.xlabel("Month")
-    plt.ylabel("Remaining Balance (₹)")
-    plt.grid(True)
-    plt.legend()
-    st.pyplot(plt.gcf(), use_container_width=True)
-    plt.clf()
+    ax3.plot(dfA["Month"], dfA["Remaining Balance"], label=f"Loan A ({resA['months']} mo) -- EMI {fmt_currency(resA['emi'])}", linewidth=2)
+    ax3.plot(dfB["Month"], dfB["Remaining Balance"], label=f"Loan B ({resB['months']} mo) -- EMI {fmt_currency(resB['emi'])}", linewidth=2, linestyle="--")
+    ax3.set_title("Remaining Balance Over Time")
+    ax3.set_xlabel("Month")
+    ax3.set_ylabel("Remaining Balance (₹)")
+    ax3.grid(True)
+    ax3.legend()
+    st.pyplot(fig3, use_container_width=True)
 
 # Detailed amortization schedule tabs and downloads
 st.markdown("### Amortization Schedules")
@@ -250,7 +226,6 @@ tab1, tab2 = st.tabs(["Loan A Schedule", "Loan B Schedule"])
 with tab1:
     st.write(f"**Loan A** — EMI: {fmt_currency(resA['emi'])} | Months: {resA['months']} | Total Interest: {fmt_currency(resA['total_interest'])}")
     st.dataframe(resA['schedule'], use_container_width=True)
-    # Downloads
     st.markdown(get_table_download_link(resA['schedule'], filename="amortization_loanA.csv"), unsafe_allow_html=True)
     excel_bytes = to_excel_bytes(resA['schedule'], sheet_name="LoanA_Amortization")
     st.download_button("📥 Download Excel (Loan A)", data=excel_bytes, file_name="amortization_loanA.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
@@ -274,4 +249,4 @@ else:
     st.info("Both loans cost the same in total interest.")
 
 st.markdown("---")
-st.caption("Made with ❤️ — drop this `app.py` in a GitHub repo and deploy on Streamlit Cloud or run locally with `streamlit run app.py`.")
+st.caption("Made with ❤️")
